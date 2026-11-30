@@ -42,6 +42,7 @@ func main() {
 
 	cmd := args[0]
 	rest := args[1:]
+	rest = defaultBundleArgs(cmd, rest)
 
 	switch cmd {
 	case "version", "--version", "-v":
@@ -68,6 +69,10 @@ func main() {
 		runInit(rest)
 	case "backlinks":
 		runBacklinks(rest)
+	case "read":
+		runRead(rest)
+	case "write":
+		runWrite(rest)
 	default:
 		exitErr(cerr.Usage("unknown command: %s", cmd))
 	}
@@ -76,7 +81,10 @@ func main() {
 const usage = `okf - Open Knowledge Format toolkit (v%s)
 
 Usage:
-  okf <command> <bundle-path>
+  okf <command> [bundle-path]
+
+OKF_VAULT supplies the default vault or bundle. A vault's graph_base/ is
+selected automatically. Explicit bundle paths override the environment.
 
 All output is JSON on stdout. Diagnostics go to stderr.
 
@@ -90,6 +98,10 @@ Commands:
   show <bundle> <concept-id> Show a single concept's full content
   search <bundle> [filters]  Search concepts by tag, type, or text
   backlinks <bundle> <id>    List concepts that link to a given concept
+  read [vault] <path>         Read one Markdown file without loading other notes
+  write [vault] <path> [--file <source>]
+                             Write Markdown from stdin or a file; run the vault's
+                             pre-commit hook without staging or committing
   graph <bundle>             Print cross-link graph statistics
   version                     Print version
 
@@ -643,14 +655,14 @@ func buildSchemaRoot() schemaRoot {
 	return schemaRoot{
 		Name:        "okf",
 		Version:     version,
-		Description: "Go CLI toolkit for the Open Knowledge Format (OKF)",
+		Description: "Go CLI toolkit for the Open Knowledge Format (OKF). OKF_VAULT supplies an omitted bundle/vault path; graph_base/ is selected automatically when present. Explicit paths take precedence.",
 		Commands:    allSchemaCommands(),
 		ExitCodes:   cerr.ExitCodeDocs,
 	}
 }
 
 func allSchemaCommands() []schemaCommand {
-	return []schemaCommand{
+	commands := []schemaCommand{
 		{
 			Name:      "schema",
 			Short:     "Print machine-readable CLI metadata as JSON",
@@ -752,12 +764,40 @@ func allSchemaCommands() []schemaCommand {
 			ExitCodes: []int{cerr.ExitCodeOK, cerr.ExitCodeValidation, cerr.ExitCodeIO, cerr.ExitCodeUsage},
 		},
 		{
+			Name:      "read",
+			Short:     "Read one Markdown note from a vault",
+			Long:      "Reads a scoped Markdown note without parsing the rest of the vault. Paths are relative to graph_base (or the bundle), including /-prefixed vault links. An omitted vault defaults to OKF_VAULT.",
+			Args:      []schemaArg{{Name: "vault", Required: false}, {Name: "path", Required: true}},
+			Stdout:    "json",
+			ExitCodes: []int{cerr.ExitCodeOK, cerr.ExitCodeIO, cerr.ExitCodeUsage},
+		},
+		{
+			Name:      "write",
+			Short:     "Create or replace a Markdown note using the vault's pre-commit hook",
+			Long:      "Reads complete Markdown from stdin or --file. Requires an executable Git pre-commit hook, honoring core.hooksPath. Checks working notes through a disposable index and object store without git add/commit or changing the real Git state. Rejected writes restore the previous file (or remove a new file); exact hook diagnostics are returned in JSON and on stderr. An omitted vault defaults to OKF_VAULT.",
+			Flags:     []schemaFlag{{Name: "file", Type: "string", Default: "-", Description: "input file; - reads stdin"}},
+			Args:      []schemaArg{{Name: "vault", Required: false}, {Name: "path", Required: true}},
+			Stdout:    "json",
+			ExitCodes: []int{cerr.ExitCodeOK, cerr.ExitCodeValidation, cerr.ExitCodeIO, cerr.ExitCodeUsage},
+		},
+		{
 			Name:      "version",
 			Short:     "Print version",
 			Stdout:    "json",
 			ExitCodes: []int{cerr.ExitCodeOK},
 		},
 	}
+	for i := range commands {
+		if commands[i].Name == "init" {
+			continue
+		}
+		for j := range commands[i].Args {
+			if commands[i].Args[j].Name == "bundle" {
+				commands[i].Args[j].Required = false // Required only when OKF_VAULT is unset.
+			}
+		}
+	}
+	return commands
 }
 
 func findSchemaCommand(name string) *schemaCommand {
